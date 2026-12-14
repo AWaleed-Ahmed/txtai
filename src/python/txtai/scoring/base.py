@@ -2,6 +2,8 @@
 Scoring module
 """
 
+from .operators import Operators
+
 
 class Scoring:
     """
@@ -110,6 +112,20 @@ class Scoring:
 
         raise NotImplementedError
 
+    # pylint: disable=W0613
+    def exclude(self, query):
+        """
+        Finds documents with terms excluded by a query. Excluded terms start with "-".
+
+        Args:
+            query: input query
+
+        Returns:
+            list of index ids or None if the query has no excluded terms
+        """
+
+        return None
+
     def count(self):
         """
         Returns the total number of documents indexed.
@@ -146,6 +162,24 @@ class Scoring:
         """
 
         raise NotImplementedError
+
+    def operators(self, queries):
+        """
+        Parses query operators for scoring methods that don't support excluded terms. This method raises an
+        error when a query has excluded terms. Otherwise, escape characters are removed.
+
+        Args:
+            queries: list of queries
+
+        Returns:
+            list of queries
+        """
+
+        for query in queries:
+            if isinstance(query, str) and Operators.exclude(query)[1]:
+                raise ValueError(f"Excluded terms are not supported with {self.__class__.__name__.lower()} scoring: {query}")
+
+        return [Operators.negate(query)[0] for query in queries]
 
     def findmodel(self):
         """

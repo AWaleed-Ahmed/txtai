@@ -73,6 +73,9 @@ class PGText(Scoring):
         return None
 
     def search(self, query, limit=3):
+        # Parse query operators
+        query = self.operators([query])[0]
+
         # plainto_tsquery drops the prefix operator, run wildcard queries with to_tsquery
         function = "plainto_tsquery"
         if "*" in query:

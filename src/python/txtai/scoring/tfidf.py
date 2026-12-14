@@ -13,6 +13,7 @@ from ..serialize import Serializer
 
 from .base import Scoring
 from .normalize import Normalize
+from .operators import Operators
 from .terms import Terms
 
 # Core library imports
@@ -161,17 +162,18 @@ class TFIDF(Scoring):
     def search(self, query, limit=3):
         # Check if term index available
         if self.terms:
-            # Escape query operators
-            query = self.terms.escape(query) if isinstance(query, str) else [self.terms.escape(q) for q in query]
+            # Split out excluded terms
+            query, excludes = Operators.exclude(query) if isinstance(query, str) else (query, None)
 
             # Parse query into terms
-            query = self.tokenize(query) if isinstance(query, str) else query
+            query = self.parse(query)
+            excludes = self.parse(excludes) if excludes else None
 
             # Get topn term query matches
-            scores = self.terms.search(query, limit)
+            scores = self.terms.search(query, limit, excludes)
 
-            # Normalize scores, if enabled
-            if self.normalizer and scores:
+            # Normalize scores, if enabled. Queries with only excluded terms have nothing to normalize.
+            if self.normalizer and scores and query:
                 scores = self.normalizer(scores, self.avgscore)
 
             # Add content, if available
@@ -194,6 +196,17 @@ class TFIDF(Scoring):
 
     def count(self):
         return self.terms.count() if self.terms else self.total
+
+    def exclude(self, query):
+        # Get excluded terms
+        _, excludes = Operators.exclude(query) if self.terms and isinstance(query, str) else (None, None)
+
+        # Find documents with excluded terms
+        if excludes:
+            with self.terms.lock:
+                return self.terms.exclude(self.parse(excludes))
+
+        return None
 
     def load(self, path):
         # Load scoring
@@ -327,6 +340,23 @@ class TFIDF(Scoring):
             self.tokenizer = self.loadtokenizer()
 
         return self.tokenizer(text)
+
+    def parse(self, query):
+        """
+        Escapes query operators and tokenizes a query into terms.
+
+        Args:
+            query: query string or list of terms
+
+        Returns:
+            list of terms
+        """
+
+        # Escape query operators
+        query = self.terms.escape(query) if isinstance(query, str) else [self.terms.escape(q) for q in query]
+
+        # Parse query into terms
+        return self.tokenize(query) if isinstance(query, str) else query
 
     def loadtokenizer(self):
         """

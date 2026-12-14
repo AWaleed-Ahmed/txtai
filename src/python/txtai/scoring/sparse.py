@@ -114,6 +114,9 @@ class Sparse(Scoring):
         if not self.ann:
             return [[] for _ in queries]
 
+        # Parse query operators
+        queries = self.operators(queries)
+
         # Convert queries to embedding vectors
         embeddings = self.model.batchtransform((None, query, None) for query in queries)
 

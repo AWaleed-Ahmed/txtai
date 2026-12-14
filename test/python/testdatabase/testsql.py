@@ -642,6 +642,9 @@ class TestSQL(unittest.TestCase):
         self.assertSql("where", prefix + "where similar('')", "__SIMILAR__0")
         self.assertSql("similar", prefix + "where similar('')", [[""]])
 
+        self.assertSql("where", prefix + "where similar('-abc') and similar('\\-abc')", "__SIMILAR__0 and __SIMILAR__1")
+        self.assertSql("similar", prefix + "where similar('-abc', 1000) and similar('\\-abc')", [["-abc", "1000"], ["\\-abc"]])
+
     def testStatementWhitespace(self):
         """
         Test insignificant whitespace around SQL tokens and a trailing semicolon is accepted

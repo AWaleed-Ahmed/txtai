@@ -208,6 +208,84 @@ class TestEmbeddings(unittest.TestCase):
 
         self.assertEqual(embeddings.count(), 6)
 
+    def testDissimilar(self):
+        """
+        Test dissimilar search
+        """
+
+        for ann in ["annoy", "faiss", "hnsw", "numpy", "torch"]:
+            # Index data
+            embeddings = Embeddings({"path": "sentence-transformers/nli-mpnet-base-v2", "backend": ann})
+            embeddings.index([(uid, text, None) for uid, text in enumerate(self.data)])
+
+            # Search for most similar and most dissimilar match
+            self.assertEqual(embeddings.search("lottery ticket", 1)[0][0], 4)
+            self.assertEqual(embeddings.search("-lottery ticket", 1)[0][0], 3)
+
+        # Dissimilar search returns all results in reverse order with a score of 1 - similarity
+        similar = self.embeddings.similarity("lottery ticket", self.data)
+        self.embeddings.index([(uid, text, None) for uid, text in enumerate(self.data)])
+
+        results = self.embeddings.search("-lottery ticket", 10)
+        self.assertEqual([uid for uid, _ in results], [uid for uid, _ in reversed(similar)])
+        self.assertTrue(np.allclose([score for _, score in results], [1 - score for _, score in reversed(similar)]))
+
+        # Batch search with similar and dissimilar queries
+        results = self.embeddings.batchsearch(["lottery ticket", "-lottery ticket"], 1)
+        self.assertEqual([r[0][0] for r in results], [4, 3])
+
+        # Escaped hyphens, hyphens followed by a space and hyphens after the start of a query are searched as-is
+        for query, text in [("\\-1 degrees", "-1 degrees"), ("- lottery ticket", "- lottery ticket"), ("lottery -ticket", "lottery -ticket")]:
+            uid, score = self.embeddings.search(query, 1)[0]
+            self.assertEqual(uid, self.embeddings.similarity(text, self.data)[0][0])
+            self.assertTrue(np.isclose(score, self.embeddings.similarity(text, self.data)[0][1]))
+
+        # Dissimilar search with instructions
+        embeddings = Embeddings({"path": "sentence-transformers/nli-mpnet-base-v2", "instructions": {"query": "query: ", "data": "passage: "}})
+        embeddings.index([(uid, text, None) for uid, text in enumerate(self.data)])
+        self.assertEqual(embeddings.search("-lottery ticket", 1)[0][0], 3)
+
+    def testDissimilarQuantize(self):
+        """
+        Test dissimilar search with scalar quantization
+        """
+
+        for ann in ["faiss", "numpy", "torch"]:
+            # Index data with 1-bit scalar quantization
+            embeddings = Embeddings({"path": "sentence-transformers/nli-mpnet-base-v2", "quantize": 1, "backend": ann})
+            embeddings.index([(uid, text, None) for uid, text in enumerate(self.data)])
+
+            # Search for most dissimilar match
+            uid, score = embeddings.search("-lottery ticket", 1)[0]
+            self.assertEqual(uid, 3)
+
+            # Dissimilar score is 1 - similarity
+            similar = {uid: score for uid, score in embeddings.search("lottery ticket", 10)}
+            self.assertAlmostEqual(score, 1 - similar[3], places=6)
+
+    def testDissimilarSQL(self):
+        """
+        Test dissimilar search with SQL queries and subindexes
+        """
+
+        # Index data with content, a dense subindex and a keyword subindex
+        indexes = {"dense": {"path": "sentence-transformers/nli-mpnet-base-v2"}, "keyword": {"keyword": True}}
+        embeddings = Embeddings({"content": True, "defaults": False, "indexes": indexes})
+        embeddings.index([(uid, text, None) for uid, text in enumerate(self.data)])
+
+        # Dissimilar search with SQL
+        query = "select id, text, score from txtai where similar('-lottery ticket', 'dense') %s limit 1"
+        self.assertEqual(embeddings.search(query % "")[0]["id"], "3")
+        self.assertEqual(embeddings.search(query % "and id != '3'")[0]["id"], "2")
+
+        # Dissimilar search with a bind parameter and a subindex
+        result = embeddings.search("select id from txtai where similar(:x) limit 1", parameters={"x": "-lottery ticket"}, index="dense")
+        self.assertEqual(result[0]["id"], "3")
+
+        # Keyword exclusion with SQL
+        result = embeddings.search("select id from txtai where similar('wins -lottery', 'keyword')")
+        self.assertEqual(result, [])
+
     def testEmpty(self):
         """
         Test empty index
@@ -413,6 +491,15 @@ class TestEmbeddings(unittest.TestCase):
         uid = embeddings.search("feel good story", 1)[0][0]
         self.assertEqual(uid, 4)
 
+        # Dissimilar search excludes keyword matches, these come from the dense index
+        for query in ["-lottery ticket", "-lottery -ticket"]:
+            results = embeddings.search(query, 10)
+            self.assertEqual(results[0][0], 3)
+            self.assertNotIn(4, [uid for uid, _ in results])
+
+        # Excluded keyword terms remove dense matches
+        self.assertNotIn(4, [uid for uid, _ in embeddings.search("lottery ticket -lottery", 10)])
+
         # Generate temp file path
         index = os.path.join(tempfile.gettempdir(), "embeddings.hybrid")
 
@@ -556,6 +643,14 @@ class TestEmbeddings(unittest.TestCase):
         # Search for best match
         uid = embeddings.search("feel good story", 1)[0][0]
         self.assertEqual(uid, 0)
+
+        # Exclude keyword matches
+        self.assertEqual(embeddings.search("lottery -ticket", 10), [])
+        self.assertEqual(embeddings.search("lottery ticket -wins -panda", 10), [])
+
+        # Queries with only excluded terms return records without those terms in index order with a score of 0
+        self.assertEqual(embeddings.search("-lottery", 10), [(uid, 0.0) for uid in [1, 2, 3, 5, 0]])
+        self.assertEqual(embeddings.search("-lottery", 2), [(1, 0.0), (2, 0.0)])
 
     def testLimitBindParameter(self):
         """
@@ -977,6 +1072,14 @@ class TestEmbeddings(unittest.TestCase):
         # Search for best match
         uid = embeddings.search("feel good story", 1)[0][0]
         self.assertEqual(uid, 0)
+
+        # Excluded terms are not supported with sparse vectors
+        with self.assertRaisesRegex(ValueError, "Excluded terms are not supported"):
+            embeddings.search("-lottery ticket", 1)
+
+        # Escaped hyphens are searched as-is
+        uid = embeddings.search("\\-lottery ticket", 1)[0][0]
+        self.assertEqual(uid, 4)
 
     def testSubindex(self):
         """

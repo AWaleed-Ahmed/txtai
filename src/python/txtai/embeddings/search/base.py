@@ -4,6 +4,8 @@ Search module
 
 import logging
 
+from ...scoring import Operators
+
 from .errors import IndexNotFoundError
 from .hybrid import Hybrid
 from .scan import Scan
@@ -17,7 +19,7 @@ class Search:
     Executes a batch search action. A search can be both index and/or database driven.
     """
 
-    def __init__(self, embeddings, indexids=False, indexonly=False):
+    def __init__(self, embeddings, indexids=False, indexonly=False, operators=True):
         """
         Creates a new search action.
 
@@ -25,11 +27,13 @@ class Search:
             embeddings: embeddings instance
             indexids: searches return indexids when True, otherwise run standard search
             indexonly: always runs an index search even when a database is available
+            operators: parses query operators when True, otherwise queries are searched as-is
         """
 
         self.embeddings = embeddings
         self.indexids = indexids or indexonly
         self.indexonly = indexonly
+        self.operators = operators
 
         # Alias embeddings attributes
         self.ann = embeddings.ann
@@ -63,6 +67,10 @@ class Search:
         # Default input parameters
         limit = limit if limit is not None else 3
         weights = weights if weights is not None else 0.5
+
+        # Escape query operators when disabled
+        if not self.operators:
+            queries = [Operators.escape(query) for query in queries]
 
         # Return empty results if there is no database and indexes
         if not self.ann and not self.scoring and not self.multivector and not self.indexes and not self.database:
@@ -107,12 +115,21 @@ class Search:
 
         # Use stored multi-vectors only when no dense or sparse index is available
         if self.multivector and not self.ann and not self.scoring:
-            results = self.multivector.batchsearch(queries, limit)
+            # Dissimilar queries aren't supported
+            for query in queries:
+                if Operators.negate(query)[1]:
+                    raise ValueError(f"Dissimilar queries are not supported with multi-vector indexes: {query}")
+
+            results = self.multivector.batchsearch([Operators.negate(query)[0] for query in queries], limit)
             return self.resolve([[(i, score) for i, score in result if score > 0] for result in results])
 
         # Run against base indexes
         hybrid = self.ann and self.scoring
-        dense = self.dense(queries, limit * 10 if hybrid else limit) if self.ann else None
+
+        # Keyword exclusions also apply to dense results with hybrid search
+        excludes = [self.scoring.exclude(query) for query in queries] if hybrid else None
+
+        dense = self.dense(queries, limit * 10 if hybrid else limit, excludes) if self.ann else None
         sparse = self.sparse(queries, limit * 10 if hybrid else limit) if self.scoring else None
 
         # Combine scores together
@@ -158,23 +175,49 @@ class Search:
         results = self.indexes[index].batchsearch(queries, limit, weights)
         return self.resolve(results)
 
-    def dense(self, queries, limit):
+    def dense(self, queries, limit, excludes=None):
         """
         Executes an dense vector search with an approximate nearest neighbor index.
+
+        Queries that start with "-" run a dissimilar search. These queries search with the negated query vector.
 
         Args:
             queries: list of queries
             limit: maximum results
+            excludes: list of index ids to exclude per query, if any
 
         Returns:
             list of (id, score) per query
         """
 
+        # Parse dissimilar queries
+        queries = [Operators.negate(query) for query in queries]
+
         # Convert queries to embedding vectors
-        embeddings = self.batchtransform((None, query, None) for query in queries)
+        embeddings = self.batchtransform((None, query, None) for query, _ in queries)
+
+        # Negate dissimilar query vectors
+        negate = [x for x, (_, n) in enumerate(queries) if n]
+        quantized = embeddings.dtype.kind == "u"
+        if negate:
+            if quantized:
+                # Quantized vectors must be negated before quantization. Encode the query vectors and quantize the negated vectors.
+                model = self.embeddings.findmodel()
+                vectors = model.encode([model.prepare(queries[x][0]) for x in negate], "query")
+                embeddings[negate] = self.batchtransform((None, -vector, None) for vector in vectors)
+            else:
+                embeddings[negate] = -embeddings[negate]
 
         # Search approximate nearest neighbor index
         results = self.ann.search(embeddings, limit)
+
+        # Dissimilar scores are 1 - similarity. Quantized scores of the negated vector already are.
+        results = [[(i, score if quantized else 1 + score) for i, score in r] if queries[x][1] else r for x, r in enumerate(results)]
+
+        # Remove excluded results
+        if excludes:
+            excludes = [set(exclude) if exclude else None for exclude in excludes]
+            results = [[(i, score) for i, score in r if not excludes[x] or i not in excludes[x]] for x, r in enumerate(results)]
 
         # Require scores to be greater than 0
         results = [[(i, score) for i, score in r if score > 0] for r in results]
@@ -196,8 +239,14 @@ class Search:
         # Search sparse index
         results = self.scoring.batchsearch(queries, limit)
 
+        # Keyword queries with only excluded terms return results with a score of 0. Keep these results unless this is a hybrid search.
+        keep = []
+        for query in queries:
+            terms, excludes = Operators.exclude(query) if not self.ann and isinstance(query, str) else (None, None)
+            keep.append(bool(excludes and not terms))
+
         # Require scores to be greater than 0
-        results = [[(i, score) for i, score in r if score > 0] for r in results]
+        results = [[(i, score) for i, score in r if score > 0 or keep[x]] for x, r in enumerate(results)]
 
         return self.resolve(results)
 

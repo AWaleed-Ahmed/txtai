@@ -336,6 +336,20 @@ class TestMultiVector(unittest.TestCase):
                 embeddings.load(directory)
                 self.assertIsNone(embeddings.multivector)
 
+    def testMultiVectorDissimilar(self):
+        """
+        Test dissimilar queries are not supported with multi-vector indexes
+        """
+
+        with self.componentonly() as embeddings:
+            embeddings.index(self.data)
+
+            with self.assertRaisesRegex(ValueError, "Dissimilar queries are not supported"):
+                embeddings.search("-lottery ticket", 1)
+
+            # Escaped hyphens are searched as-is
+            self.assertEqual(embeddings.search("\\-lottery ticket", 1)[0]["id"], embeddings.search("lottery ticket", 1)[0]["id"])
+
     def testMultiVectorDtype(self):
         """
         Test candidate tensors match the query dtype and device

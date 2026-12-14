@@ -16,6 +16,25 @@ embeddings.search("wildlife")
 
 The queries above [search](../methods#txtai.embeddings.base.Embeddings.search) the index for similarity matches on `feel good story` and `wildlife`. If content storage is enabled, a list of `{**query columns}` is returned. Otherwise, a list of `(id, score)` tuples are returned.
 
+### Dissimilar and excluded terms
+
+A query that starts with `-` runs a dissimilar search with dense indexes. The results are least similar to the query text and the score is `1 - similarity`.
+
+With keyword indexes, words that start with `-` exclude records with those terms. A query with only excluded terms returns records without those terms, up to the limit, with a score of 0. Hybrid indexes do both.
+
+```python
+# Least similar to feel good story
+embeddings.search("-feel good story")
+
+# Keyword search for wildlife without bear
+embeddings.search("wildlife -bear")
+
+# Escape a leading hyphen to search for it
+embeddings.search("\\-1 degrees")
+```
+
+Approximate nearest neighbor backends such as `hnsw` and `annoy` are tuned for nearest matches. Dissimilar searches with these backends may need higher search settings (`efsearch`, `searchk`) for good results. Excluded terms aren't supported with sparse vector and `pgtext` indexes.
+
 ## SQL
 
 txtai supports more complex queries with SQL. This is only supported if [content storage](../configuration/database#content) is enabled. txtai has a translation layer that analyzes input SQL statements and combines similarity results with content stored in a relational database.

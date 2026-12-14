@@ -299,6 +299,10 @@ class TestKeyword(unittest.TestCase):
         self.assertRaises(NotImplementedError, scoring.isnormalized)
         self.assertRaises(NotImplementedError, scoring.isbayes)
 
+        # Scoring methods without a terms index don't exclude terms
+        self.assertIsNone(scoring.exclude("-wins"))
+        self.assertIsNone(ScoringFactory.create({"method": "bm25"}).exclude("-wins"))
+
     @patch("sqlalchemy.orm.Query.params")
     def testPGText(self, query):
         """
@@ -320,6 +324,10 @@ class TestKeyword(unittest.TestCase):
         # Run batch search
         index, _ = scoring.batchsearch(["bear"], 1)[0][0]
         self.assertEqual(index, 3)
+
+        # Excluded terms are not supported
+        with self.assertRaisesRegex(ValueError, "Excluded terms are not supported"):
+            scoring.search("bear -attack", 1)
 
         # Validate save/load/delete
         scoring.save(None)
@@ -393,6 +401,7 @@ class TestKeyword(unittest.TestCase):
         # No documents ever inserted
         scoring = ScoringFactory.create({"method": "bm25", "terms": True})
         self.assertEqual(scoring.search("bear", 1), [])
+        self.assertEqual(scoring.exclude("-bear"), [])
 
         # Documents present but all skipped (missing text field) - term database never initialized
         scoring = ScoringFactory.create({"method": "bm25", "terms": True})
@@ -683,6 +692,22 @@ class TestKeyword(unittest.TestCase):
 
         # Run wildcard search
         index, _ = scoring.search("bea*", 1)[0]
+        self.assertEqual(index, 3)
+
+        # Run search with excluded terms
+        self.assertEqual([uid for uid, _ in scoring.search("wins -lottery", 10)], [5])
+        self.assertEqual(scoring.search("bear -attack", 10), [])
+        self.assertEqual(scoring.search("wins -lott*", 10)[0][0], 5)
+
+        # Excluded terms are removed before the limit is applied
+        self.assertEqual(scoring.search("wins -lottery", 1)[0][0], 5)
+
+        # Only excluded terms return records without those terms in index order with a score of 0
+        self.assertEqual(scoring.search("-wins", 10), [(uid, 0.0) for uid in [0, 1, 2, 3, 6]])
+        self.assertEqual(scoring.search("-wins -bear", 2), [(0, 0.0), (1, 0.0)])
+
+        # Escaped hyphens are searched as-is
+        index, _ = scoring.search("\\-bear", 1)[0]
         self.assertEqual(index, 3)
 
         # Test save/reload

@@ -170,7 +170,7 @@ class Terms:
         # Reset term cache size
         self.terms, self.cachesize = {}, 0
 
-    def search(self, terms, limit):
+    def search(self, terms, limit, excludes=None):
         """
         Searches term index a term-at-a-time. Each term frequency sparse array is retrieved
         and used to calculate term match scores.
@@ -182,9 +182,13 @@ class Terms:
 
         This is similar to the common terms query in Apache Lucene.
 
+        Documents with excluded terms are removed before selecting the top n matches. When there are only
+        excluded terms, this method returns documents without those terms in index order with a score of 0.
+
         Args:
             terms: query terms
             limit: maximum results
+            excludes: excluded query terms
 
         Returns:
             list of (id, score)
@@ -197,9 +201,17 @@ class Terms:
         # Initialize scores array
         scores = np.zeros(len(self.ids), dtype=np.float32)
 
-        # Apply term expansion
+        # Only excluded terms, return documents without excluded terms
+        if excludes and not terms:
+            with self.lock:
+                matches = np.delete(np.arange(len(self.ids)), self.deletes + self.exclude(excludes))[:limit]
+
+            return [(self.ids[x], 0.0) for x in matches]
+
+        # Apply term expansion and find documents with excluded terms
         with self.lock:
             terms = self.expand(terms)
+            deletes = self.deletes + self.exclude(excludes) if excludes else self.deletes
 
         # Debug logging for terms
         logger.debug(" ".join(["%s"] * len(terms)), *terms)
@@ -221,7 +233,30 @@ class Terms:
                     skipped[term] = freq
 
         # Merge in common term scores and return top n matches
-        return self.topn(scores, limit, hasscores, skipped)
+        return self.topn(scores, limit, hasscores, skipped, deletes)
+
+    def exclude(self, terms):
+        """
+        Gets the index ids of documents that contain any of the terms.
+
+        Args:
+            terms: list of terms
+
+        Returns:
+            list of index ids
+        """
+
+        # Nothing indexed
+        if not self.ids:
+            return []
+
+        indexids = set()
+        for term in self.expand(terms):
+            uids, _ = self.lookup(term)
+            if uids:
+                indexids.update(uids)
+
+        return sorted(indexids)
 
     def escape(self, query):
         """
@@ -498,7 +533,7 @@ class Terms:
 
         return uids, weights
 
-    def topn(self, scores, limit, hasscores, skipped):
+    def topn(self, scores, limit, hasscores, skipped, deletes):
         """
         Get topn scores from an partial scores array.
 
@@ -507,6 +542,7 @@ class Terms:
             limit: maximum results
             hasscores: True if partial scores array has any nonzero scores, False otherwise
             skipped: terms skipped in initial query
+            deletes: index ids to remove from results
 
         Returns:
             topn scores
@@ -517,7 +553,7 @@ class Terms:
         topn = min(len(scores), limit * 5)
 
         # Get topn candidates, allows for score shifting when adding in common term scores
-        matches = self.candidates(scores, topn)
+        matches = self.candidates(scores, topn, deletes)
         if hasscores and skipped and 0 < topn < len(scores):
             # The first partitioned candidate holds the cutoff score.
             cutoff = scores[matches[0]]
@@ -533,11 +569,11 @@ class Terms:
             hasscores = len(matches) >= limit
 
         # Merge in scores for more common terms
-        self.merge(scores, matches, hasscores, skipped)
+        self.merge(scores, matches, hasscores, skipped, deletes)
 
         # Get topn candidates since it was initially skipped above
         if not hasscores:
-            matches = self.candidates(scores, topn)
+            matches = self.candidates(scores, topn, deletes)
 
         # Reorder matches using updated scores
         matches = matches[np.argsort(-scores[matches])]
@@ -545,7 +581,7 @@ class Terms:
         # Combine ids with scores. Require score > 0.
         return [(self.ids[x], float(scores[x])) for x in matches[:limit] if scores[x] > 0]
 
-    def merge(self, scores, matches, hasscores, terms):
+    def merge(self, scores, matches, hasscores, terms, deletes):
         """
         Merges common term scores into scores array.
 
@@ -554,6 +590,7 @@ class Terms:
             matches: current matches, if any
             hasscores: True if scores has current matches, False otherwise
             terms: common terms
+            deletes: index ids to remove from results
         """
 
         for term, freq in terms.items():
@@ -575,22 +612,23 @@ class Terms:
             scores[uids] += freq * weights
 
         # Common term scores can restore deleted candidates; clear them after merging.
-        scores[self.deletes] = 0
+        scores[deletes] = 0
 
-    def candidates(self, scores, topn):
+    def candidates(self, scores, topn, deletes):
         """
         Gets the topn scored candidates. This method ignores deleted documents.
 
         Args:
             scores: scores array
             topn: topn elements
+            deletes: index ids to remove from results
 
         Returns:
             topn scored candidates
         """
 
         # Clear deletes
-        scores[self.deletes] = 0
+        scores[deletes] = 0
 
         # Get topn candidates
         return np.argpartition(scores, -topn)[-topn:]

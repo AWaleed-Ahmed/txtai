@@ -153,7 +153,7 @@ class Embeddings:
 
         # Index graph, if necessary
         if self.graph:
-            self.graph.index(Search(self, indexonly=True), Ids(self), self.batchsimilarity)
+            self.graph.index(Search(self, indexonly=True, operators=False), Ids(self), self.batchsimilarity)
 
     def upsert(self, documents, checkpoint=None):
         """
@@ -208,7 +208,7 @@ class Embeddings:
 
         # Graph upsert, if necessary
         if self.graph:
-            self.graph.upsert(Search(self, indexonly=True), Ids(self), self.batchsimilarity)
+            self.graph.upsert(Search(self, indexonly=True, operators=False), Ids(self), self.batchsimilarity)
 
     def delete(self, ids):
         """
