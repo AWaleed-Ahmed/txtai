@@ -662,6 +662,9 @@ class TestSQL(unittest.TestCase):
         # Nulls modifiers are not column references, the query runs as typed
         self.db.search("select text from txtai order by text nulls last")
 
+        # Select clauses don't have nulls modifiers, this is a column named nulls with an alias
+        self.assertSql("select", "select nulls first from txtai", "json_extract(data, '$.nulls') first")
+
     def testSelectBasic(self):
         """
         Test basic select clauses
