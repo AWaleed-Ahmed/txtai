@@ -23,7 +23,7 @@ class Expression:
         self.resolver = resolver
         self.tolist = tolist
 
-    def __call__(self, tokens, alias=False, aliases=None, similar=None):
+    def __call__(self, tokens, alias=False, aliases=None, similar=None, sort=None):
         """
         Parses and formats a list of tokens as follows:
             - Replaces query column names with database column names
@@ -35,13 +35,14 @@ class Expression:
             alias: if True, column aliases should be generated and added to aliases dict
             aliases: dict of generated aliases, if present these tokens should NOT be resolved
             similar: list of similar queries, if present new similar queries are appended to this list
+            sort: list of order by terms, if present the sort order of each term is appended to this list
 
         Returns:
             rewritten clause
         """
 
         # Processes token expressions and applies a set of transformation rules
-        transformed = self.process(list(tokens), alias, aliases, similar)
+        transformed = self.process(list(tokens), alias, aliases, similar, sort)
 
         # Re-write alias expression and return
         if alias and not self.tolist:
@@ -50,7 +51,7 @@ class Expression:
         # Re-write input expression and return
         return self.buildlist(transformed) if self.tolist is True else self.buildtext(transformed)
 
-    def process(self, tokens, alias, aliases, similar):
+    def process(self, tokens, alias, aliases, similar, sort):
         """
         Replaces query column names with database column names, adds similar query placeholders and
         extracts similar function parameters.
@@ -60,10 +61,14 @@ class Expression:
             alias: if True, column aliases should be generated and added to aliases dict
             aliases: dict of generated aliases, if present these tokens should NOT be resolved
             similar: list of similar queries, if present new similar queries are appended to this list
+            sort: list of order by terms, if present the sort order of each term is appended to this list
 
         Returns:
             transformed tokens
         """
+
+        # Start position and sort modifiers for the current order by term
+        start, modifiers = 0, []
 
         # Create clause index and token iterator. Iterator skips distinct tokens.
         index, iterator = 0, ((x, token) for x, token in enumerate(tokens) if not Token.isdistinct(token))
@@ -71,6 +76,11 @@ class Expression:
             # Check if separator, increment clause index
             if Token.isseparator(token):
                 index += 1
+
+                # Save order by term
+                if sort is not None:
+                    sort.append(self.sortorder(tokens[start:x], modifiers))
+                    start, modifiers = x + 1, []
 
             # Check if token is a square bracket
             elif Token.isbracket(token):
@@ -90,7 +100,7 @@ class Expression:
             # Check for nulls sort order modifier
             elif Token.isnulls(tokens, x):
                 # Consume the modifier, it is not a column reference
-                next(iterator, None)
+                modifiers.extend((token, next(iterator)[1]))
 
             # Check for alias expression
             elif Token.isalias(tokens, x, alias):
@@ -107,8 +117,35 @@ class Expression:
                 # Resolve compound expression
                 self.compound(iterator, tokens, x, aliases, similar)
 
+            # Check for sort order modifier
+            elif sort is not None and Token.issortorder(token):
+                modifiers.append(token)
+
+        # Save last order by term
+        if sort is not None:
+            sort.append(self.sortorder(tokens[start:], modifiers))
+
         # Remove replaced tokens
         return [token for token in tokens if token]
+
+    def sortorder(self, tokens, modifiers):
+        """
+        Builds the sort order for an order by term.
+
+        Args:
+            tokens: order by term tokens
+            modifiers: sort modifiers at the end of the term, i.e. desc nulls last
+
+        Returns:
+            (expression tokens, True if descending, True if NULLs sort last)
+        """
+
+        expression = [token for token in tokens[: len(tokens) - len(modifiers)] if token]
+
+        # NULLs sort first by default like in some databases (last when descending)
+        modifiers = [token.lower() for token in modifiers]
+        descending = "desc" in modifiers
+        return (expression, descending, "last" in modifiers or (descending and "first" not in modifiers))
 
     def buildtext(self, tokens):
         """

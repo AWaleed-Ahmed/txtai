@@ -252,30 +252,18 @@ class Aggregate(SQL):
         """
 
         # Sort in reverse order
-        for clause in query["orderby"][::-1]:
-            # Split off nulls sort order modifier, if any
-            nulls = next((modifier for modifier in Token.NULLS if clause.lower().endswith(f" {modifier}")), None)
-            clause = clause[: -len(nulls)].strip() if nulls else clause
-
-            # Order by columns must be selected
-            reverse = False
-            if clause.lower().endswith(" asc"):
-                clause = clause.rsplit(" ", 1)[0].strip()
-            elif clause.lower().endswith(" desc"):
-                clause = clause.rsplit(" ", 1)[0].strip()
-                reverse = True
-
+        for tokens, reverse, last in query["sort"][::-1]:
             # Match order by column by column name, by the expression an alias names or by column position
+            clause = self.expression.buildtext(tokens)
             column = next((column for x, column in enumerate(columns) if self.matches(clause, x, column, expressions)), None)
 
-            # Order by columns must be in select clause. NULLs sort first like in some databases (last when descending).
+            # Order by columns must be in select clause
             if column:
-                results = sorted(results, key=lambda row, column=column: self.sortkey(row[column]), reverse=reverse)
-
-                # Move NULLs to the requested position. Sort is stable, which keeps the order of all other rows.
-                if nulls:
-                    last = nulls == "nulls last"
-                    results = sorted(results, key=lambda row, column=column, last=last: (row[column] is None) == last)
+                # Compare NULLs before values. Descending sorts reverse this comparison.
+                nulls = last != reverse
+                results = sorted(
+                    results, key=lambda row, column=column, nulls=nulls: ((row[column] is None) == nulls, self.sortkey(row[column])), reverse=reverse
+                )
 
         return results
 

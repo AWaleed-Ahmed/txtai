@@ -57,8 +57,8 @@ class SQL:
             # Tokenize query
             tokens, positions = self.tokenize(query)
 
-            # Alias clauses and similar queries
-            aliases, similar = {}, []
+            # Alias clauses, similar queries and order by terms
+            aliases, similar, sort = {}, [], []
 
             # Parse SQL clauses
             clauses = {
@@ -66,7 +66,7 @@ class SQL:
                 "where": self.parse(tokens, positions, "where", aliases=aliases, similar=similar),
                 "groupby": self.parse(tokens, positions, "group", offset=2, aliases=aliases),
                 "having": self.parse(tokens, positions, "having", aliases=aliases),
-                "orderby": self.parse(tokens, positions, "order", offset=2, aliases=aliases),
+                "orderby": self.parse(tokens, positions, "order", offset=2, aliases=aliases, sort=sort),
                 "limit": self.parse(tokens, positions, "limit", aliases=aliases),
                 "offset": self.parse(tokens, positions, "offset", aliases=aliases),
             }
@@ -78,6 +78,10 @@ class SQL:
             # Add select column aliases, if any
             if aliases:
                 clauses["aliases"] = aliases
+
+            # Add sort order for each order by term, if any
+            if sort:
+                clauses["sort"] = sort
 
         # Return clauses, default to full query if this is not a SQL query
         return clauses if clauses else {"similar": [[query]]}
@@ -181,7 +185,7 @@ class SQL:
 
         return (tokens, positions)
 
-    def parse(self, tokens, positions, name, offset=1, alias=False, aliases=None, similar=None):
+    def parse(self, tokens, positions, name, offset=1, alias=False, aliases=None, similar=None, sort=None):
         """
         Runs query column name to database column name mappings for clauses. This method will also
         parse SIMILAR() function calls, extract parameters for those calls and leave a placeholder
@@ -195,6 +199,7 @@ class SQL:
             alias: True if terms in the clause should be aliased (i.e. column as alias)
             aliases: dict of generated aliases, if present these tokens should NOT be resolved
             similar: list where parsed similar clauses should be stored
+            sort: list where the sort order of each order by term should be stored
 
         Returns:
             formatted clause
@@ -210,6 +215,6 @@ class SQL:
             clause = tokens[positions[name] + offset : end]
 
             # Parse and resolve parameters
-            clause = self.expression(clause, alias, aliases, similar)
+            clause = self.expression(clause, alias, aliases, similar, sort)
 
         return clause
