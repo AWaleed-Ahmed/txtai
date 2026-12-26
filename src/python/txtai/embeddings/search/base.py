@@ -367,9 +367,8 @@ class Search:
             # Only a query ordered first by score desc counts its offset. Any other order, or a select alias named score that replaces
             # the similarity score in the order, must see the same candidates on every page.
             if o > qoffset:
-                orderby = query.get("orderby")
-                order = orderby.split(",")[0].strip().lower() if orderby else None
-                if order in (None, "score desc", "score desc nulls last") and "score" not in query.get("aliases", {}):
+                expression, descending, last = query["sort"][0] if "sort" in query else (["score"], True, True)
+                if descending and last and "".join(expression).lower() == "score" and "score" not in query.get("aliases", {}):
                     qoffset = o
 
         return qoffset
