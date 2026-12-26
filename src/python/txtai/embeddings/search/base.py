@@ -8,6 +8,8 @@ from .errors import IndexNotFoundError
 from .hybrid import Hybrid
 from .scan import Scan
 
+from ...database.sql import Token
+
 # Logging configuration
 logger = logging.getLogger(__name__)
 
@@ -367,8 +369,9 @@ class Search:
             # Only a query ordered first by score desc counts its offset. Any other order, or a select alias named score that replaces
             # the similarity score in the order, must see the same candidates on every page.
             if o > qoffset:
-                expression, descending, last = query["sort"][0] if "sort" in query else (["score"], True, True)
-                if descending and last and "".join(expression).lower() == "score" and "score" not in query.get("aliases", {}):
+                orderby = query.get("orderby")
+                order = Token.sortorder(orderby.split(",")[0].lower()) if orderby else None
+                if order in (None, ("score", True, True)) and "score" not in query.get("aliases", {}):
                     qoffset = o
 
         return qoffset

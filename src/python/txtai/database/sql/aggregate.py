@@ -252,9 +252,10 @@ class Aggregate(SQL):
         """
 
         # Sort in reverse order
-        for tokens, reverse, last in query["sort"][::-1]:
+        for clause in query["orderby"][::-1]:
+            clause, reverse, last = Token.sortorder(clause)
+
             # Match order by column by column name, by the expression an alias names or by column position
-            clause = self.expression.buildtext(tokens)
             column = next((column for x, column in enumerate(columns) if self.matches(clause, x, column, expressions)), None)
 
             # Order by columns must be in select clause
